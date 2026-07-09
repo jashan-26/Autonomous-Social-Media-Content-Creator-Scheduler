@@ -8,6 +8,7 @@ to provide context for future AI-generated content.
 
 import json
 import uuid
+import shutil
 from typing import List, Dict, Any, Optional
 from pathlib import Path
 from datetime import datetime
@@ -31,12 +32,32 @@ _prefs_collection = None
 # ------------------------------------------------------------------
 # Initialization (lazy)
 # ------------------------------------------------------------------
+def _reset_chroma_db():
+    """Delete corrupted chroma_db and recreate an empty directory."""
+    global _chroma_client, _posts_collection, _prefs_collection
+    print("[RAG] Resetting corrupted ChromaDB...")
+    try:
+        if CHROMA_DIR.exists():
+            shutil.rmtree(str(CHROMA_DIR))
+        CHROMA_DIR.mkdir(parents=True, exist_ok=True)
+    except Exception as e:
+        print(f"[RAG] Could not delete chroma_db: {e}")
+    _chroma_client = None
+    _posts_collection = None
+    _prefs_collection = None
+
+
 def _get_chroma_client():
-    """Lazily initialize ChromaDB client."""
+    """Lazily initialize ChromaDB client, auto-recovering from corruption."""
     global _chroma_client
     if _chroma_client is None:
         import chromadb
-        _chroma_client = chromadb.PersistentClient(path=str(CHROMA_DIR))
+        try:
+            _chroma_client = chromadb.PersistentClient(path=str(CHROMA_DIR))
+        except Exception as e:
+            print(f"[RAG] ChromaDB init failed ({e}), resetting DB...")
+            _reset_chroma_db()
+            _chroma_client = chromadb.PersistentClient(path=str(CHROMA_DIR))
     return _chroma_client
 
 
@@ -272,6 +293,7 @@ def build_rag_context(topic: str) -> str:
     """
     Build a complete RAG context string for AI prompt injection.
     Combines user preferences + relevant past posts.
+    Gracefully handles a corrupted or empty vector store.
 
     Args:
         topic: The topic being generated about
@@ -279,23 +301,29 @@ def build_rag_context(topic: str) -> str:
     Returns:
         A formatted context string ready to inject into AI prompt
     """
-    context_parts = []
+    try:
+        context_parts = []
 
-    # 1. User preferences
-    prefs = retrieve_preferences()
-    if prefs:
-        context_parts.append(f"=== BRAND PREFERENCES ===\n{prefs}")
+        # 1. User preferences
+        prefs = retrieve_preferences()
+        if prefs:
+            context_parts.append(f"=== BRAND PREFERENCES ===\n{prefs}")
 
-    # 2. Past relevant posts (for avoiding repetition)
-    past_posts = retrieve_relevant_posts(topic)
-    if past_posts:
-        past_summary = "\n".join([
-            f"- Topic: {p['topic']} | {p['document'][:150]}..."
-            for p in past_posts[:3]
-        ])
-        context_parts.append(f"=== RECENT PAST POSTS (avoid repeating) ===\n{past_summary}")
+        # 2. Past relevant posts (for avoiding repetition)
+        past_posts = retrieve_relevant_posts(topic)
+        if past_posts:
+            past_summary = "\n".join([
+                f"- Topic: {p['topic']} | {p['document'][:150]}..."
+                for p in past_posts[:3]
+            ])
+            context_parts.append(f"=== RECENT PAST POSTS (avoid repeating) ===\n{past_summary}")
 
-    return "\n\n".join(context_parts)
+        return "\n\n".join(context_parts)
+
+    except Exception as e:
+        print(f"[RAG] Context build failed ({e}), resetting ChromaDB and continuing...")
+        _reset_chroma_db()
+        return ""  # Return empty context so generation still proceeds
 
 
 # ------------------------------------------------------------------
