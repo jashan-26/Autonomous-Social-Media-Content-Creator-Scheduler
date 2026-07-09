@@ -34,7 +34,7 @@ CHROMA_DIR.mkdir(exist_ok=True)
 # Google Gemini AI Settings
 # ------------------------------------------------------------------
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
-GEMINI_MODEL = "gemini-2.5-flash"          # Fast, cost-efficient model
+GEMINI_MODEL = "gemini-2.5-flash-lite"     # Confirmed working on free tier
 GEMINI_MAX_TOKENS = 1024                    # Max output tokens per request
 GEMINI_TEMPERATURE = 0.85                   # Creativity level (0-1)
 
