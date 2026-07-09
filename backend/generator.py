@@ -24,8 +24,8 @@ from utils.helper import safe_json_parse
 # ------------------------------------------------------------------
 # Gemini Client Initialization
 # ------------------------------------------------------------------
-def _get_gemini_model():
-    """Initialize and return the Gemini generative model."""
+def _get_gemini_client():
+    """Initialize and return the Gemini client."""
     if not GEMINI_API_KEY or GEMINI_API_KEY == "your_gemini_api_key_here":
         raise ValueError(
             "❌ GEMINI_API_KEY is not set! "
@@ -33,18 +33,10 @@ def _get_gemini_model():
             "Get a free key at: https://aistudio.google.com"
         )
 
-    import google.generativeai as genai
-    genai.configure(api_key=GEMINI_API_KEY)
-
-    model = genai.GenerativeModel(
-        model_name=GEMINI_MODEL,
-        generation_config={
-            "temperature": GEMINI_TEMPERATURE,
-            "max_output_tokens": GEMINI_MAX_TOKENS,
-            "response_mime_type": "text/plain",
-        }
-    )
-    return model
+    from google import genai
+    from google.genai import types
+    client = genai.Client(api_key=GEMINI_API_KEY)
+    return client
 
 
 # ------------------------------------------------------------------
@@ -94,12 +86,15 @@ def generate_post(
 
     # 5. Call Gemini API
     print(f"[GEN] Calling Gemini API...")
-    model = _get_gemini_model()
+    client = _get_gemini_client()
 
     max_retries = 3
     for attempt in range(max_retries):
         try:
-            response = model.generate_content(prompt)
+            response = client.models.generate_content(
+                model=GEMINI_MODEL,
+                contents=prompt
+            )
             raw_text = response.text
             break
         except Exception as e:
@@ -179,8 +174,11 @@ def suggest_topics(count: int = 5) -> List[Dict[str, str]]:
     )
 
     try:
-        model = _get_gemini_model()
-        response = model.generate_content(prompt)
+        client = _get_gemini_client()
+        response = client.models.generate_content(
+            model=GEMINI_MODEL,
+            contents=prompt
+        )
         result = safe_json_parse(response.text)
 
         if result and "topics" in result:
@@ -274,10 +272,11 @@ def validate_api_key() -> bool:
     if not GEMINI_API_KEY or GEMINI_API_KEY == "your_gemini_api_key_here":
         return False
     try:
-        import google.generativeai as genai
-        genai.configure(api_key=GEMINI_API_KEY)
-        model = genai.GenerativeModel(GEMINI_MODEL)
-        response = model.generate_content("Say 'OK' in exactly 2 characters.")
+        client = _get_gemini_client()
+        response = client.models.generate_content(
+            model=GEMINI_MODEL,
+            contents="Say 'OK' in exactly 2 characters."
+        )
         return bool(response.text)
     except Exception:
         return False
