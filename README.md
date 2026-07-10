@@ -1,6 +1,6 @@
-# 🤖 AutoPost AI — Autonomous Social Media Scheduler & Creator
+# 🤖Autonomous Social Media Scheduler & Creator
 
-AutoPost AI is a premium, social media content creator, manager, and scheduler. Designed as a dark-mode web application, it integrates the **Gemini 2.5 Flash API** for creative content writing, **Pollinations.ai** for visual generation, and **ChromaDB-backed RAG Memory** to learn from preferences and prevent repetitive topic coverages.
+It is a premium, social media content creator, manager, and scheduler. Designed as a dark-mode web application, it integrates the **Gemini 2.5 Flash API** for creative content writing, **Pollinations.ai** for visual generation, and **ChromaDB-backed RAG Memory** to learn from preferences and prevent repetitive topic coverages.
 
 ---
 
