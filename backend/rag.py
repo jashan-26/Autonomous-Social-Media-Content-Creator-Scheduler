@@ -1,137 +1,123 @@
 """
-backend/rag.py - Retrieval-Augmented Generation (RAG) System
-=============================================================
-Uses ChromaDB as a local vector store and Sentence Transformers
-for generating embeddings. Stores post history and user preferences
-to provide context for future AI-generated content.
+backend/rag.py - Enhanced Retrieval-Augmented Generation (RAG) Memory
+====================================================================
+Uses ChromaDB + Sentence Transformers to store:
+  1. Brand Voice Profiles (scoped per user, including dos/don'ts & sample posts)
+  2. Chunked & metadata-rich post history (user_id, platform, tone, date, performance_score)
+
+Capabilities:
+  - Semantic duplicate/similarity detection with threshold + explanation + fresh angles
+  - Metadata-filtered top-k retrieval of past posts as few-shot style examples
+  - Performance feedback updates when real/entered metrics improve a post's score
+  - Non-destructive error recovery (never wipes ChromaDB on transient errors)
 """
 
-import json
-import uuid
-import shutil
-from typing import List, Dict, Any, Optional
+import re
+from datetime import datetime, timezone
 from pathlib import Path
-from datetime import datetime
+from typing import Any, Dict, List, Optional
 
 import sys
 sys.path.append(str(Path(__file__).parent.parent))
 
 from config import (
-    CHROMA_DIR, CHROMA_COLLECTION_POSTS,
-    CHROMA_COLLECTION_PREFS, EMBEDDING_MODEL, RAG_TOP_K
+    CHROMA_COLLECTION_POSTS,
+    CHROMA_COLLECTION_PREFS,
+    CHROMA_DIR,
+    EMBEDDING_MODEL,
+    RAG_SIMILARITY_THRESHOLD,
+    RAG_TOP_K,
 )
+from backend.core.logging_config import get_logger
 
-# Lazy imports to avoid slow startup time
+logger = get_logger("rag")
+
 _chroma_client = None
-_embedding_model = None
-_embedding_fn = None          # ChromaDB embedding function (onnxruntime-based)
+_embedding_fn = None
 _posts_collection = None
 _prefs_collection = None
 
 
 # ------------------------------------------------------------------
-# Initialization (lazy)
+# Lazy Initialization (Non-Destructive)
 # ------------------------------------------------------------------
-def _reset_chroma_db():
-    """Delete corrupted chroma_db and recreate an empty directory."""
-    global _chroma_client, _posts_collection, _prefs_collection
-    print("[RAG] Resetting corrupted ChromaDB...")
-    try:
-        if CHROMA_DIR.exists():
-            shutil.rmtree(str(CHROMA_DIR))
-        CHROMA_DIR.mkdir(parents=True, exist_ok=True)
-    except Exception as e:
-        print(f"[RAG] Could not delete chroma_db: {e}")
-    _chroma_client = None
-    _posts_collection = None
-    _prefs_collection = None
-
-
 def _get_chroma_client():
-    """Lazily initialize ChromaDB client, auto-recovering from corruption."""
     global _chroma_client
     if _chroma_client is None:
         import chromadb
-        try:
-            _chroma_client = chromadb.PersistentClient(path=str(CHROMA_DIR))
-        except Exception as e:
-            print(f"[RAG] ChromaDB init failed ({e}), resetting DB...")
-            _reset_chroma_db()
-            _chroma_client = chromadb.PersistentClient(path=str(CHROMA_DIR))
+        CHROMA_DIR.mkdir(parents=True, exist_ok=True)
+        _chroma_client = chromadb.PersistentClient(path=str(CHROMA_DIR))
     return _chroma_client
 
 
 def _get_embedding_fn():
-    """
-    Lazily load an embedding function.
-
-    Strategy (in priority order):
-      1. sentence-transformers + torch  — best quality, needs torch installed
-      2. chromadb DefaultEmbeddingFunction — onnxruntime-based, no torch needed
-         (uses all-MiniLM-L6-v2 under the hood, same model as our default)
-    """
     global _embedding_fn
     if _embedding_fn is None:
         try:
             from sentence_transformers import SentenceTransformer
-            import torch  # confirm torch is actually available
-            _st_model = SentenceTransformer(EMBEDDING_MODEL)
-            # Wrap in a callable that matches ChromaDB's embedding function interface
+            st_model = SentenceTransformer(EMBEDDING_MODEL)
+
             class _STEmbeddingFn:
                 def __call__(self, input: list) -> list:
-                    return _st_model.encode(input, convert_to_numpy=True).tolist()
+                    return st_model.encode(input, convert_to_numpy=True, normalize_embeddings=True).tolist()
+
             _embedding_fn = _STEmbeddingFn()
-            print(f"[RAG] Using sentence-transformers model: {EMBEDDING_MODEL}")
-        except Exception:
-            # torch not available (e.g. Windows long-path issue) — fall back to
-            # ChromaDB's built-in onnxruntime embedding (same underlying model).
+            logger.info("Using sentence-transformers model: %s", EMBEDDING_MODEL)
+        except Exception as exc:
+            logger.warning("Falling back to ChromaDB DefaultEmbeddingFunction (%s)", exc)
             from chromadb.utils.embedding_functions import DefaultEmbeddingFunction
             _embedding_fn = DefaultEmbeddingFunction()
-            print("[RAG] Using ChromaDB DefaultEmbeddingFunction (onnxruntime).")
     return _embedding_fn
 
 
-def _get_embedding_model():
-    """Kept for backward compatibility — delegates to _get_embedding_fn."""
-    return _get_embedding_fn()
-
-
 def _get_posts_collection():
-    """Get or create the posts ChromaDB collection."""
     global _posts_collection
     if _posts_collection is None:
         client = _get_chroma_client()
         _posts_collection = client.get_or_create_collection(
             name=CHROMA_COLLECTION_POSTS,
-            metadata={"description": "Social media post history"}
+            metadata={"description": "Social media post history with performance & platform metadata", "hnsw:space": "cosine"},
         )
     return _posts_collection
 
 
 def _get_prefs_collection():
-    """Get or create the preferences ChromaDB collection."""
     global _prefs_collection
     if _prefs_collection is None:
         client = _get_chroma_client()
         _prefs_collection = client.get_or_create_collection(
             name=CHROMA_COLLECTION_PREFS,
-            metadata={"description": "User brand preferences"}
+            metadata={"description": "Per-user brand voice profiles"},
         )
     return _prefs_collection
 
 
-# ------------------------------------------------------------------
-# Embedding Generation
-# ------------------------------------------------------------------
 def generate_embedding(text: str) -> List[float]:
-    """
-    Convert text to a numerical embedding vector.
-    Works with both sentence-transformers and ChromaDB's DefaultEmbeddingFunction.
-    """
     fn = _get_embedding_fn()
-    # Both our custom wrapper and DefaultEmbeddingFunction accept a list of strings
     result = fn([text])
     return result[0] if isinstance(result[0], list) else result[0].tolist()
+
+
+def _chunk_text(text: str, max_chars: int = 360) -> List[str]:
+    """Split long captions into semantic sentence chunks for cleaner embeddings."""
+    clean = (text or "").strip()
+    if not clean:
+        return []
+    if len(clean) <= max_chars:
+        return [clean]
+    sentences = re.split(r"(?<=[.!?])\s+", clean)
+    chunks: List[str] = []
+    buf = ""
+    for sent in sentences:
+        if len(buf) + len(sent) + 1 <= max_chars:
+            buf = f"{buf} {sent}".strip()
+        else:
+            if buf:
+                chunks.append(buf)
+            buf = sent[:max_chars]
+    if buf:
+        chunks.append(buf)
+    return chunks or [clean[:max_chars]]
 
 
 # ------------------------------------------------------------------
@@ -142,215 +128,331 @@ def add_post_to_memory(
     caption: str,
     topic: str,
     hashtags: str = "",
-    status: str = "published"
+    status: str = "published",
+    user_id: Optional[int] = None,
+    platform: str = "All Platforms",
+    tone: str = "Professional",
+    performance_score: float = 0.0,
 ) -> None:
-    """
-    Add a generated post to the RAG memory store.
-    Called after each post is created or published.
+    """Store a post (plus semantic chunks) in ChromaDB with rich metadata."""
+    try:
+        collection = _get_posts_collection()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        uid_str = str(user_id) if user_id is not None else "global"
 
-    Args:
-        post_id: Database ID of the post
-        caption: The post caption text
-        topic: The topic/theme of the post
-        hashtags: Space-separated hashtags
-        status: Post status (draft/scheduled/published)
-    """
-    collection = _get_posts_collection()
+        summary_doc = f"Topic: {topic}\nPlatform: {platform}\nTone: {tone}\nCaption: {caption}\nHashtags: {hashtags}"
+        chunks = _chunk_text(caption)
+        extra_docs = [topic] if topic else []
+        extra_docs.extend(f"Topic: {topic} | Excerpt: {c}" for c in chunks)
+        docs = [summary_doc] + extra_docs
+        ids = [f"post_{post_id}"] + [f"post_{post_id}_chunk_{idx}" for idx in range(len(extra_docs))]
+        embeddings = _get_embedding_fn()(docs)
+        embeddings_list = [e if isinstance(e, list) else e.tolist() for e in embeddings]
 
-    # Build a rich text representation for embedding
-    full_text = f"Topic: {topic}\nCaption: {caption}\nHashtags: {hashtags}"
-    embedding = generate_embedding(full_text)
+        metadatas = [
+            {
+                "post_id": str(post_id),
+                "user_id": uid_str,
+                "topic": (topic or "")[:200],
+                "platform": platform or "All Platforms",
+                "tone": tone or "Professional",
+                "status": status or "draft",
+                "performance_score": float(performance_score or 0.0),
+                "is_primary": True if i == 0 else False,
+                "date": now_iso[:10],
+                "created_at": now_iso,
+            }
+            for i in range(len(docs))
+        ]
 
-    doc_id = f"post_{post_id}"
+        collection.upsert(
+            ids=ids,
+            embeddings=embeddings_list,
+            documents=docs,
+            metadatas=metadatas,
+        )
+        logger.info("Post %s indexed into RAG (%d docs).", post_id, len(docs))
+    except Exception as exc:
+        logger.error("Failed adding post %s to RAG: %s", post_id, exc)
 
-    # Upsert (add or update if exists)
-    collection.upsert(
-        ids=[doc_id],
-        embeddings=[embedding],
-        documents=[full_text],
-        metadatas=[{
-            "post_id": str(post_id),
-            "topic": topic,
-            "status": status,
-            "created_at": datetime.now().isoformat()
-        }]
-    )
-    print(f"[RAG] Post {post_id} added to memory.")
+
+def update_post_performance_in_memory(post_id: int, performance_score: float) -> None:
+    """Update performance_score metadata in ChromaDB when analytics arrive."""
+    try:
+        collection = _get_posts_collection()
+        existing = collection.get(ids=[f"post_{post_id}"], include=["metadatas", "documents", "embeddings"])
+        if existing and existing["ids"]:
+            meta = dict(existing["metadatas"][0] or {})
+            meta["performance_score"] = float(performance_score)
+            collection.update(ids=[f"post_{post_id}"], metadatas=[meta])
+            logger.info("Updated RAG performance_score=%.2f for post %s", performance_score, post_id)
+    except Exception as exc:
+        logger.warning("Could not update RAG performance score for post %s: %s", post_id, exc)
 
 
 def retrieve_relevant_posts(
     query: str,
     top_k: int = RAG_TOP_K,
-    exclude_ids: Optional[List[int]] = None
+    exclude_ids: Optional[List[int]] = None,
+    user_id: Optional[int] = None,
+    platform: Optional[str] = None,
+    min_performance: Optional[float] = None,
 ) -> List[Dict[str, Any]]:
-    """
-    Retrieve the most relevant past posts for a given query.
-    Used before generating new content to avoid repetition.
+    """Retrieve relevant past posts with optional metadata filtering."""
+    try:
+        collection = _get_posts_collection()
+        total = collection.count()
+        if total == 0:
+            return []
 
-    Args:
-        query: The topic or theme to search for
-        top_k: Number of results to return
-        exclude_ids: Post IDs to exclude from results
+        embedding = generate_embedding(query)
 
-    Returns:
-        List of relevant post documents with metadata
-    """
-    collection = _get_posts_collection()
+        where_clauses: List[Dict[str, Any]] = []
+        if user_id is not None:
+            where_clauses.append({"user_id": str(user_id)})
+        if platform and platform != "All Platforms":
+            where_clauses.append({"platform": platform})
+        if min_performance is not None:
+            where_clauses.append({"performance_score": {"$gte": float(min_performance)}})
 
-    # Check if collection has documents
-    if collection.count() == 0:
+        where_filter: Optional[Dict[str, Any]] = None
+        if len(where_clauses) == 1:
+            where_filter = where_clauses[0]
+        elif len(where_clauses) > 1:
+            where_filter = {"$and": where_clauses}
+
+        try:
+            results = collection.query(
+                query_embeddings=[embedding],
+                n_results=min(max(top_k * 4, 12), total),
+                where=where_filter,
+                include=["documents", "metadatas", "distances"],
+            )
+        except Exception:
+            results = collection.query(
+                query_embeddings=[embedding],
+                n_results=min(max(top_k * 4, 12), total),
+                include=["documents", "metadatas", "distances"],
+            )
+
+        best_by_post: Dict[str, Dict[str, Any]] = {}
+        if results and results.get("documents") and results["documents"][0]:
+            for i, doc in enumerate(results["documents"][0]):
+                meta = results["metadatas"][0][i] or {}
+                pid = str(meta.get("post_id", ""))
+                if not pid:
+                    continue
+                if user_id is not None and meta.get("user_id") not in (None, "global", str(user_id)):
+                    continue
+                if exclude_ids and pid.isdigit() and int(pid) in exclude_ids:
+                    continue
+
+                distance = float(results["distances"][0][i])
+                similarity = max(0.0, min(1.0, round(1.0 - distance, 3)))
+                existing = best_by_post.get(pid)
+                if not existing or similarity > existing["relevance_score"]:
+                    best_by_post[pid] = {
+                        "post_id": pid,
+                        "topic": meta.get("topic", ""),
+                        "platform": meta.get("platform", "All Platforms"),
+                        "tone": meta.get("tone", "Professional"),
+                        "date": meta.get("date", ""),
+                        "performance_score": float(meta.get("performance_score", 0.0)),
+                        "document": doc,
+                        "relevance_score": similarity,
+                    }
+
+        relevant = sorted(best_by_post.values(), key=lambda x: x["relevance_score"], reverse=True)[:top_k]
+        return relevant
+    except Exception as exc:
+        logger.warning("RAG retrieval error: %s", exc)
         return []
 
-    embedding = generate_embedding(query)
 
-    results = collection.query(
-        query_embeddings=[embedding],
-        n_results=min(top_k, collection.count()),
-        include=["documents", "metadatas", "distances"]
+def check_topic_similarity(
+    topic: str,
+    user_id: Optional[int] = None,
+    threshold: float = RAG_SIMILARITY_THRESHOLD,
+) -> Dict[str, Any]:
+    """
+    Detect semantically similar past posts above `threshold`.
+    Returns structured explanation and fresh angle suggestions when flagged.
+    """
+    matches = retrieve_relevant_posts(query=topic, top_k=5, user_id=user_id)
+    if not matches:
+        return {
+            "is_duplicate": False,
+            "max_similarity": 0.0,
+            "threshold": threshold,
+            "matched_topic": None,
+            "matched_post_id": None,
+            "explanation": "No overlapping topics found in your content memory.",
+            "fresh_angles": [],
+        }
+
+    top = matches[0]
+    sim = top["relevance_score"]
+    is_dup = sim >= threshold
+
+    if is_dup:
+        explanation = (
+            f"Topic overlaps strongly ({int(sim * 100)}% semantic match, threshold {int(threshold * 100)}%) "
+            f"with your {top.get('platform', 'social')} post \"{top.get('topic', 'Untitled')}\" "
+            f"from {top.get('date') or 'recently'}."
+        )
+        fresh_angles = [
+            f"Contrarian take: challenge a common myth about {topic}",
+            f"Case study / behind-the-scenes breakdown of {topic} in practice",
+            f"Step-by-step tactical checklist for {topic} aimed at skeptics",
+        ]
+    else:
+        explanation = f"Fresh topic (closest past post was {int(sim * 100)}% similar: \"{top.get('topic', '')}\")."
+        fresh_angles = []
+
+    return {
+        "is_duplicate": is_dup,
+        "max_similarity": sim,
+        "threshold": threshold,
+        "matched_topic": top.get("topic") if is_dup else None,
+        "matched_post_id": top.get("post_id") if is_dup else None,
+        "explanation": explanation,
+        "fresh_angles": fresh_angles,
+    }
+
+
+def retrieve_top_style_examples(
+    topic: str,
+    user_id: Optional[int] = None,
+    platform: Optional[str] = None,
+    top_k: int = 3,
+) -> List[Dict[str, Any]]:
+    """Retrieve past posts ranked by a blend of semantic relevance and performance_score."""
+    candidates = retrieve_relevant_posts(query=topic, top_k=8, user_id=user_id, platform=platform)
+    if not candidates and platform:
+        candidates = retrieve_relevant_posts(query=topic, top_k=8, user_id=user_id)
+    ranked = sorted(
+        candidates,
+        key=lambda p: (p.get("performance_score", 0.0) * 0.05) + p.get("relevance_score", 0.0),
+        reverse=True,
     )
-
-    relevant_posts = []
-    if results and results["documents"]:
-        for i, doc in enumerate(results["documents"][0]):
-            meta = results["metadatas"][0][i]
-            distance = results["distances"][0][i]
-
-            # Skip excluded IDs
-            if exclude_ids and int(meta.get("post_id", 0)) in exclude_ids:
-                continue
-
-            relevant_posts.append({
-                "document": doc,
-                "topic": meta.get("topic", ""),
-                "post_id": meta.get("post_id", ""),
-                "relevance_score": round(1 - distance, 3)  # Convert distance to similarity
-            })
-
-    return relevant_posts
+    return ranked[:top_k]
 
 
 # ------------------------------------------------------------------
-# Preferences Memory
+# Brand Voice Profile Memory
 # ------------------------------------------------------------------
-def add_preferences_to_memory(settings: Dict[str, Any]) -> None:
-    """
-    Store user brand preferences in RAG memory.
-    Retrieved before every AI generation to maintain brand voice.
+def add_preferences_to_memory(settings: Dict[str, Any], user_id: Optional[int] = None) -> None:
+    """Store user's Brand Voice Profile (including dos/don'ts & sample posts) in ChromaDB."""
+    try:
+        collection = _get_prefs_collection()
+        uid = user_id if user_id is not None else settings.get("user_id")
+        doc_id = f"brand_voice_{uid}" if uid is not None else "user_preferences"
 
-    Args:
-        settings: User settings dictionary from database
-    """
-    collection = _get_prefs_collection()
+        dos = ", ".join(settings.get("brand_dos", []) or [])
+        donts = ", ".join(settings.get("brand_donts", []) or [])
+        samples = "\n---\n".join(settings.get("sample_posts", []) or [])
 
-    prefs_text = f"""
-    Brand: {settings.get('brand_name', 'Unknown Brand')}
-    Niche: {settings.get('business_niche', '')}
-    Target Audience: {settings.get('target_audience', '')}
-    Writing Tone: {settings.get('writing_tone', '')}
-    Content Goal: {settings.get('content_goal', '')}
-    Preferred Topics: {', '.join(settings.get('preferred_topics', []))}
-    Keywords: {', '.join(settings.get('keywords', []))}
-    Platform: {settings.get('platform', 'All Platforms')}
-    """.strip()
+        prefs_text = (
+            f"Brand Name: {settings.get('brand_name', 'Unknown Brand')}\n"
+            f"Industry/Niche: {settings.get('business_niche', '')}\n"
+            f"Target Audience: {settings.get('target_audience', '')}\n"
+            f"Writing Tone: {settings.get('writing_tone', '')}\n"
+            f"Content Goal: {settings.get('content_goal', '')}\n"
+            f"Preferred Topics: {', '.join(settings.get('preferred_topics', []) or [])}\n"
+            f"Keywords: {', '.join(settings.get('keywords', []) or [])}\n"
+            f"Primary Platform: {settings.get('platform', 'All Platforms')}\n"
+            f"Brand Colors: {settings.get('brand_colors', '')}\n"
+            f"Brand Do's: {dos}\n"
+            f"Brand Don'ts: {donts}\n"
+            f"Sample Brand Posts:\n{samples}"
+        ).strip()
 
-    embedding = generate_embedding(prefs_text)
+        embedding = generate_embedding(prefs_text)
+        collection.upsert(
+            ids=[doc_id],
+            embeddings=[embedding],
+            documents=[prefs_text],
+            metadatas=[{
+                "user_id": str(uid) if uid is not None else "global",
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }],
+        )
+        logger.info("Brand voice profile saved to RAG for %s.", doc_id)
+    except Exception as exc:
+        logger.error("Failed saving brand voice to RAG: %s", exc)
 
-    collection.upsert(
-        ids=["user_preferences"],
-        embeddings=[embedding],
-        documents=[prefs_text],
-        metadatas=[{"updated_at": datetime.now().isoformat()}]
-    )
-    print("[RAG] User preferences saved to memory.")
 
-
-def retrieve_preferences() -> str:
-    """
-    Retrieve stored user preferences from RAG memory.
-
-    Returns:
-        Preferences as a formatted string, or empty string if not found.
-    """
-    collection = _get_prefs_collection()
-
-    if collection.count() == 0:
+def retrieve_preferences(user_id: Optional[int] = None) -> str:
+    try:
+        collection = _get_prefs_collection()
+        if collection.count() == 0:
+            return ""
+        doc_id = f"brand_voice_{user_id}" if user_id is not None else "user_preferences"
+        results = collection.get(ids=[doc_id], include=["documents"])
+        if results and results.get("documents"):
+            return results["documents"][0]
+        if user_id is not None:
+            fallback = collection.get(ids=["user_preferences"], include=["documents"])
+            if fallback and fallback.get("documents"):
+                return fallback["documents"][0]
         return ""
-
-    results = collection.get(
-        ids=["user_preferences"],
-        include=["documents"]
-    )
-
-    if results and results["documents"]:
-        return results["documents"][0]
-    return ""
+    except Exception as exc:
+        logger.warning("Failed retrieving brand voice from RAG: %s", exc)
+        return ""
 
 
 # ------------------------------------------------------------------
 # RAG Context Builder
 # ------------------------------------------------------------------
-def build_rag_context(topic: str) -> str:
+def build_rag_context(
+    topic: str,
+    user_id: Optional[int] = None,
+    platform: Optional[str] = None,
+) -> str:
     """
-    Build a complete RAG context string for AI prompt injection.
-    Combines user preferences + relevant past posts.
-    Gracefully handles a corrupted or empty vector store.
-
-    Args:
-        topic: The topic being generated about
-
-    Returns:
-        A formatted context string ready to inject into AI prompt
+    Build rich RAG context combining Brand Voice Profile, top-k high-performing
+    few-shot style examples, and semantic overlap warnings.
     """
+    parts: List[str] = []
+
+    prefs = retrieve_preferences(user_id=user_id)
+    if prefs:
+        parts.append(f"=== BRAND VOICE PROFILE ===\n{prefs}")
+
+    examples = retrieve_top_style_examples(topic=topic, user_id=user_id, platform=platform, top_k=3)
+    if examples:
+        lines = []
+        for ex in examples:
+            snippet = ex["document"].replace("\n", " ")[:280]
+            lines.append(
+                f"- [{ex.get('platform')} | sim={ex.get('relevance_score')} | perf={ex.get('performance_score')}] "
+                f"Topic: {ex.get('topic')} -> {snippet}"
+            )
+        parts.append("=== RELEVANT PAST POSTS (use for voice consistency, avoid duplicating angles) ===\n" + "\n".join(lines))
+
+    sim_check = check_topic_similarity(topic=topic, user_id=user_id)
+    if sim_check["is_duplicate"]:
+        parts.append(
+            f"=== SIMILARITY ALERT ===\n{sim_check['explanation']}\n"
+            f"Take a distinctly fresh angle: {'; '.join(sim_check['fresh_angles'])}"
+        )
+
+    return "\n\n".join(parts)
+
+
+def get_rag_stats(user_id: Optional[int] = None) -> Dict[str, Any]:
     try:
-        context_parts = []
-
-        # 1. User preferences
-        prefs = retrieve_preferences()
-        if prefs:
-            context_parts.append(f"=== BRAND PREFERENCES ===\n{prefs}")
-
-        # 2. Past relevant posts (for avoiding repetition)
-        past_posts = retrieve_relevant_posts(topic)
-        if past_posts:
-            past_summary = "\n".join([
-                f"- Topic: {p['topic']} | {p['document'][:150]}..."
-                for p in past_posts[:3]
-            ])
-            context_parts.append(f"=== RECENT PAST POSTS (avoid repeating) ===\n{past_summary}")
-
-        return "\n\n".join(context_parts)
-
-    except Exception as e:
-        print(f"[RAG] Context build failed ({e}), resetting ChromaDB and continuing...")
-        _reset_chroma_db()
-        return ""  # Return empty context so generation still proceeds
-
-
-# ------------------------------------------------------------------
-# RAG Stats
-# ------------------------------------------------------------------
-def get_rag_stats() -> Dict[str, int]:
-    """Return RAG memory statistics."""
-    return {
-        "posts_in_memory": _get_posts_collection().count(),
-        "preferences_stored": _get_prefs_collection().count()
-    }
-
-
-if __name__ == "__main__":
-    # Quick smoke test
-    print("[RAG] Testing RAG system...")
-    test_settings = {
-        "brand_name": "TestBrand",
-        "business_niche": "Technology",
-        "target_audience": "Developers",
-        "writing_tone": "Professional",
-        "content_goal": "Brand awareness",
-        "preferred_topics": ["AI", "Cloud Computing"],
-        "keywords": ["innovation", "technology"],
-        "platform": "LinkedIn"
-    }
-    add_preferences_to_memory(test_settings)
-    context = build_rag_context("AI trends 2024")
-    print(f"[RAG] Context built ({len(context)} chars):\n{context[:300]}...")
-    print("[RAG] Test complete!")
+        posts_col = _get_posts_collection()
+        prefs_col = _get_prefs_collection()
+        if user_id is None:
+            return {
+                "posts_in_memory": posts_col.count(),
+                "preferences_stored": prefs_col.count(),
+            }
+        user_posts = posts_col.get(where={"$and": [{"user_id": str(user_id)}, {"is_primary": True}]}, include=[])
+        return {
+            "posts_in_memory": len(user_posts.get("ids", [])) if user_posts else 0,
+            "preferences_stored": prefs_col.count(),
+        }
+    except Exception:
+        return {"posts_in_memory": 0, "preferences_stored": 0}

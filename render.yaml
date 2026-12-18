@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: asmse
+    runtime: python
+    plan: free
+    buildCommand: cd frontend_web && npm ci && npm run build && cd .. && pip install -r requirements-prod.txt
+    startCommand: uvicorn backend.api:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.10
+      - key: JWT_SECRET
+        generateValue: true
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: CORS_ORIGINS
+        value: https://asmse.onrender.com,https://asmse.vercel.app
+      - key: SCHEDULER_TIMEZONE
+        value: Asia/Kolkata

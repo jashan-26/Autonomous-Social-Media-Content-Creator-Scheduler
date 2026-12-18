@@ -6,28 +6,16 @@ Common utility functions used across the application.
 
 import re
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional, List, Any
 
 
-# ------------------------------------------------------------------
-# Date & Time Utilities
-# ------------------------------------------------------------------
 def format_datetime(dt_str: Optional[str], fmt: str = "%b %d, %Y at %I:%M %p") -> str:
-    """
-    Format an ISO datetime string for display.
-
-    Args:
-        dt_str: ISO format datetime string
-        fmt: Output format string
-
-    Returns:
-        Formatted datetime string or 'N/A' if input is None
-    """
+    """Format an ISO datetime string for display."""
     if not dt_str:
         return "N/A"
     try:
-        dt = datetime.fromisoformat(dt_str)
+        dt = datetime.fromisoformat(dt_str.replace("Z", "+00:00"))
         return dt.strftime(fmt)
     except (ValueError, TypeError):
         return str(dt_str)
@@ -45,33 +33,41 @@ def format_time_only(dt_str: Optional[str]) -> str:
 
 def get_time_ago(dt_str: Optional[str]) -> str:
     """
-    Convert a datetime string to a human-readable 'time ago' format.
-    E.g., '2 hours ago', 'yesterday', '3 days ago'
+    Convert an ISO datetime string to a human-readable 'time ago' format.
+    Uses total_seconds() so multi-day differences never misreport as 'just now'.
     """
     if not dt_str:
         return "Unknown"
     try:
-        dt = datetime.fromisoformat(dt_str)
-        now = datetime.now()
-        diff = now - dt
+        dt = datetime.fromisoformat(dt_str.replace("Z", "+00:00"))
+        now = datetime.now(dt.tzinfo) if dt.tzinfo else datetime.now()
+        total_secs = int((now - dt).total_seconds())
 
-        if diff.seconds < 60:
+        if total_secs < 0:
+            abs_secs = abs(total_secs)
+            if abs_secs < 3600:
+                return f"in {max(1, abs_secs // 60)} min"
+            if abs_secs < 86400:
+                return f"in {abs_secs // 3600} hr"
+            return f"in {abs_secs // 86400} d"
+
+        if total_secs < 60:
             return "just now"
-        elif diff.seconds < 3600:
-            mins = diff.seconds // 60
-            return f"{mins} min{'s' if mins > 1 else ''} ago"
-        elif diff.days == 0:
-            hours = diff.seconds // 3600
-            return f"{hours} hour{'s' if hours > 1 else ''} ago"
-        elif diff.days == 1:
+        if total_secs < 3600:
+            mins = total_secs // 60
+            return f"{mins} min{'s' if mins != 1 else ''} ago"
+        if total_secs < 86400:
+            hours = total_secs // 3600
+            return f"{hours} hour{'s' if hours != 1 else ''} ago"
+        days = total_secs // 86400
+        if days == 1:
             return "yesterday"
-        elif diff.days < 7:
-            return f"{diff.days} days ago"
-        elif diff.days < 30:
-            weeks = diff.days // 7
-            return f"{weeks} week{'s' if weeks > 1 else ''} ago"
-        else:
-            return format_date_only(dt_str)
+        if days < 7:
+            return f"{days} days ago"
+        if days < 30:
+            weeks = days // 7
+            return f"{weeks} week{'s' if weeks != 1 else ''} ago"
+        return format_date_only(dt_str)
     except (ValueError, TypeError):
         return str(dt_str)
 
@@ -81,53 +77,30 @@ def calculate_next_post_time(
     preferred_time: str,
     from_dt: Optional[datetime] = None
 ) -> datetime:
-    """
-    Calculate the next scheduled datetime based on frequency.
-
-    Args:
-        frequency: 'Daily', 'Weekly', or 'Monthly'
-        preferred_time: Time string in "HH:MM" or "HH:MM AM/PM" format
-        from_dt: Starting datetime (defaults to now)
-
-    Returns:
-        Next scheduled datetime
-    """
+    """Calculate the next scheduled datetime based on frequency."""
     base = from_dt or datetime.now()
 
-    # Parse preferred time
     try:
-        # Try 24h format
         t = datetime.strptime(preferred_time, "%H:%M").time()
     except ValueError:
         try:
-            # Try 12h format
             t = datetime.strptime(preferred_time, "%I:%M %p").time()
         except ValueError:
             t = datetime.strptime("09:00", "%H:%M").time()
 
-    next_dt = base.replace(
-        hour=t.hour, minute=t.minute, second=0, microsecond=0
-    )
+    next_dt = base.replace(hour=t.hour, minute=t.minute, second=0, microsecond=0)
 
-    # Ensure future time
     if next_dt <= base:
         next_dt += timedelta(days=1)
 
-    # Apply frequency offset
-    if frequency == "Daily":
-        pass  # Already set to tomorrow at preferred time
-    elif frequency == "Weekly":
-        next_dt += timedelta(weeks=1)
+    if frequency == "Weekly":
+        next_dt += timedelta(days=6)
     elif frequency == "Monthly":
-        # Add roughly 30 days
-        next_dt += timedelta(days=30)
+        next_dt += timedelta(days=29)
 
     return next_dt
 
 
-# ------------------------------------------------------------------
-# Text Utilities
-# ------------------------------------------------------------------
 def truncate_text(text: str, max_length: int = 100, suffix: str = "...") -> str:
     """Truncate text to max_length characters."""
     if not text:
@@ -165,89 +138,78 @@ def extract_hashtag_list(hashtag_str: str) -> List[str]:
     return re.findall(r"#\w+", hashtag_str)
 
 
-# ------------------------------------------------------------------
-# Status Badge Utilities
-# ------------------------------------------------------------------
 STATUS_EMOJIS = {
-    "draft": "📝",
-    "scheduled": "🗓️",
-    "published": "✅"
+    "draft": "Draft",
+    "review": "Review",
+    "approved": "Approved",
+    "scheduled": "Scheduled",
+    "published": "Published",
+    "failed": "Failed",
 }
 
 STATUS_COLORS = {
-    "draft": "#6B7280",
-    "scheduled": "#3B82F6",
-    "published": "#10B981"
+    "draft": "#737373",
+    "review": "#D97706",
+    "approved": "#2563EB",
+    "scheduled": "#0284C7",
+    "published": "#16A34A",
+    "failed": "#DC2626",
 }
 
 
 def get_status_emoji(status: str) -> str:
-    """Return emoji for a post status."""
-    return STATUS_EMOJIS.get(status.lower(), "❓")
+    """Return status label for a post status."""
+    return STATUS_EMOJIS.get((status or "draft").lower(), "Draft")
 
 
 def get_status_color(status: str) -> str:
     """Return hex color for a post status."""
-    return STATUS_COLORS.get(status.lower(), "#6B7280")
+    return STATUS_COLORS.get((status or "draft").lower(), "#737373")
 
 
-# ------------------------------------------------------------------
-# Safe JSON Parsing
-# ------------------------------------------------------------------
 def safe_json_parse(text: str, default: Any = None) -> Any:
     """
     Safely parse JSON text, returning default on failure.
-    Handles common AI response artifacts like code block markers.
+    Handles common AI response artifacts like markdown code fences.
     """
     if not text:
         return default
 
-    # Strip common markdown code block wrappers
-    text = text.strip()
-    text = re.sub(r"^```(?:json)?\s*", "", text)
-    text = re.sub(r"\s*```$", "", text)
-    text = text.strip()
+    cleaned = text.strip()
+    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+    cleaned = re.sub(r"\s*```$", "", cleaned)
+    cleaned = cleaned.strip()
 
     try:
-        return json.loads(text)
+        return json.loads(cleaned)
     except json.JSONDecodeError:
-        # Try to find JSON object within the text
-        match = re.search(r"\{.*\}", text, re.DOTALL)
+        match = re.search(r"(\{.*\}|\[.*\])", cleaned, re.DOTALL)
         if match:
             try:
-                return json.loads(match.group())
+                return json.loads(match.group(1))
             except json.JSONDecodeError:
                 pass
         return default
 
 
-# ------------------------------------------------------------------
-# Platform Icon Mapping
-# ------------------------------------------------------------------
 PLATFORM_ICONS = {
-    "Instagram": "📸",
-    "LinkedIn": "💼",
-    "Twitter/X": "🐦",
-    "Facebook": "👥",
-    "Pinterest": "📌",
-    "TikTok": "🎵",
-    "All Platforms": "🌐"
+    "Instagram": "IG",
+    "LinkedIn": "IN",
+    "Twitter/X": "X",
+    "Facebook": "FB",
+    "Pinterest": "PI",
+    "TikTok": "TT",
+    "All Platforms": "ALL"
 }
 
 
 def get_platform_icon(platform: str) -> str:
-    """Return emoji icon for a platform."""
-    return PLATFORM_ICONS.get(platform, "📱")
+    """Return short platform badge code."""
+    return PLATFORM_ICONS.get(platform, "APP")
 
 
-# ------------------------------------------------------------------
-# Post Completion Score
-# ------------------------------------------------------------------
 def calculate_post_completeness(post: dict) -> int:
-    """
-    Calculate a completeness percentage score for a post (0-100).
-    Used to show post quality indicator.
-    """
+    """Calculate a completeness percentage score for a post (0-100)."""
     score = 0
     if post.get("caption"):
         score += 40
@@ -260,3 +222,8 @@ def calculate_post_completeness(post: dict) -> int:
     if post.get("emojis"):
         score += 5
     return score
+
+
+def utc_now_iso() -> str:
+    """Return current UTC timestamp in ISO-8601 format."""
+    return datetime.now(timezone.utc).isoformat()
