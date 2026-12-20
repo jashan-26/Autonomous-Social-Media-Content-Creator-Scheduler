@@ -79,11 +79,18 @@ def fetch_topic_knowledge(topic: str) -> Dict[str, Any]:
                 related: List[str] = []
                 for item in data.get("RelatedTopics", []):
                     if isinstance(item, dict) and item.get("Text"):
-                        related.append(item["Text"].strip())
+                        txt = item["Text"].strip()
+                        if len(txt) >= 45 and "Category" not in txt:
+                            if " - " in txt:
+                                txt = txt.split(" - ", 1)[1].strip()
+                            if len(txt) >= 35:
+                                related.append(txt)
                     elif isinstance(item, dict) and isinstance(item.get("Topics"), list):
                         for sub in item["Topics"]:
                             if isinstance(sub, dict) and sub.get("Text"):
-                                related.append(sub["Text"].strip())
+                                txt = sub["Text"].strip()
+                                if len(txt) >= 45 and "Category" not in txt:
+                                    related.append(txt)
                 if abstract or related:
                     return {
                         "abstract": abstract,
@@ -190,13 +197,22 @@ def _tone_opener(tone: str, topic: str, idx: int) -> str:
         f"A closer look at {topic}—and why the details matter more than the hype.",
         f"What actually makes {topic} worth paying attention to right now:",
         f"Breaking down {topic} without the usual noise:",
-    ][idx % 3]
+        f"Here's what most quick takes on {topic} tend to overlook.",
+        f"Thinking seriously about {topic}? Start with what actually holds up in practice.",
+        f"One perspective on {topic} that deserves a closer look:",
+    ][idx % 6]
 
 
 def _domain_points(topic: str, domain: str, related: List[str]) -> List[str]:
-    if related and len(related) >= 2:
-        pts = [_clean_related_line(r) for r in related[:3]]
-        return pts
+    topic_terms = [w.lower() for w in re.findall(r"[a-zA-Z0-9]{3,}", topic) if w.lower() not in STOP_WORDS]
+    clean_related = [
+        _clean_related_line(r)
+        for r in related
+        if any(term in r.lower() for term in topic_terms)
+        and not any(bio in r.lower() for bio in ("was an american", "born ", "politician", "lawyer"))
+    ]
+    if len(clean_related) >= 2:
+        return clean_related[:3]
 
     if domain == "footwear_fashion":
         return [
@@ -290,17 +306,38 @@ def synthesize_topic_captions(
         v2 = f"{opener_b}\n\nKey detail: {points[1]}"
         v3 = f"Quick take on {topic} for {audience.lower()}: {points[2]}"
     else:
-        # Build 3 genuinely different structural variations
-        # Variation 1: Fact / Context-anchored editorial breakdown
-        v1_parts = [opener_a]
-        if fact_bit:
-            v1_parts.append(fact_bit)
+        # Build 3 genuinely different structural variations based on topic hash
+        arch = seed_num % 4
+        if arch == 0:
+            v1_parts = [opener_a]
+            if fact_bit:
+                v1_parts.append(fact_bit)
+            if length_pref != "short":
+                v1_parts.append("What stands out:\n" + "\n".join(f"• {p}" for p in points[:3]))
+            v1_parts.append(f"What's your take on {topic} right now?")
+        elif arch == 1:
+            lead = fact_bit or f"For {audience}, {topic} comes down to choosing craft over quick shortcuts."
+            v1_parts = [
+                opener_a,
+                lead,
+                f"In practice: {points[0]} {points[1]}" if length_pref != "short" else points[0],
+                f"Have you noticed this with {topic} too?",
+            ]
+        elif arch == 2:
+            v1_parts = [
+                opener_a,
+                fact_bit if fact_bit else f"Looking at {topic} through a practical lens for {audience}:",
+                "\n".join(f"{i+1}. {p}" for i, p in enumerate(points[:3])),
+                f"Which point on {topic} resonates most with you?",
+            ]
         else:
-            v1_parts.append(f"For {audience}, understanding what actually drives {topic} makes all the difference.")
-        if length_pref != "short":
-            v1_parts.append("Key takeaways:\n" + "\n".join(f"• {p}" for p in points[:3]))
-        v1_parts.append(f"What's your take on {topic} right now?")
-        v1 = "\n\n".join(v1_parts)
+            v1_parts = [
+                opener_a,
+                f"Quick context: {fact_bit}" if fact_bit else f"Why {topic} keeps coming up among {audience}:",
+                f"The real difference shows up when {points[0].rstrip('.').lower()}—and {points[1].rstrip('.').lower()}.",
+                f"Where do you stand on {topic}?",
+            ]
+        v1 = "\n\n".join(p for p in v1_parts if p)
 
         # Variation 2: Story / Craft & perspective angle
         v2_parts = [
