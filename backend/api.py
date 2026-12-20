@@ -332,6 +332,8 @@ async def api_generate(
             cta_goal=req.cta_goal,
             include_hashtags=req.include_hashtags,
             user_id=user["id"],
+            regen_nonce=req.regen_nonce,
+            bypass_cache=req.bypass_cache,
         )
         return {"success": True, "data": result}
     except ValueError as exc:

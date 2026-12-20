@@ -200,6 +200,9 @@ export const CreateStudioPage: React.FC<CreateStudioPageProps> = ({
   const handleGenerate = async () => {
     if (!topic.trim()) return;
     setGenerating(true);
+    const isRegen = Boolean(draft);
+    const nextNonce = isRegen ? regenNonce + 1 : regenNonce;
+    if (isRegen) setRegenNonce(nextNonce);
     try {
       const res = await apiRequest<{ data: GeneratedDraft }>('/api/ai/generate', {
         method: 'POST',
@@ -212,6 +215,8 @@ export const CreateStudioPage: React.FC<CreateStudioPageProps> = ({
           length_pref: lengthPref,
           cta_goal: ctaGoal || undefined,
           include_hashtags: includeHashtags,
+          regen_nonce: nextNonce,
+          bypass_cache: isRegen,
         }),
       });
       const d = res.data;

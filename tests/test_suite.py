@@ -108,6 +108,29 @@ class TestAIPipelineAndRAG(unittest.TestCase):
         self.assertIn("overall", out["quality_scores"])
         self.assertIn("recommended_time", out["posting_time"])
 
+    def test_different_topics_generate_distinct_captions_and_hashtags(self):
+        settings = {
+            "brand_name": "ASMCC",
+            "business_niche": "Technology",
+            "target_audience": "General audience",
+            "writing_tone": "Professional",
+            "content_goal": "Educate and engage",
+            "keywords": [],
+            "brand_dos": [],
+            "brand_donts": [],
+            "brand_colors": "#0E0E0E, #FACC15",
+            "timezone": "UTC",
+        }
+        res_shoes = run_generation_pipeline(topic="nike shoes", settings=settings, platform="LinkedIn")
+        res_space = run_generation_pipeline(topic="black holes", settings=settings, platform="LinkedIn")
+
+        norm_shoes = res_shoes["caption"].lower().replace("nike shoes", "")
+        norm_space = res_space["caption"].lower().replace("black holes", "")
+        self.assertNotEqual(norm_shoes, norm_space)
+        self.assertNotEqual(res_shoes["hashtags"], res_space["hashtags"])
+        self.assertIn("#Nike", res_shoes["hashtags"])
+        self.assertIn("#Black", res_space["hashtags"])
+
     def test_rag_indexing_and_duplicate_detection(self):
         rag.add_post_to_memory(
             post_id=9001,

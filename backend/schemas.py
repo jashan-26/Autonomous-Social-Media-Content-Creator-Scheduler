@@ -172,6 +172,8 @@ class GenerateRequest(BaseModel):
     cta_goal: Optional[str] = None
     include_hashtags: bool = True
     force_generate: bool = False
+    regen_nonce: int = 0
+    bypass_cache: bool = False
     custom_settings: Optional[Dict[str, Any]] = None
 
 

@@ -27,6 +27,7 @@ from config import (
     GEMINI_TEMPERATURE,
 )
 from backend.ai.image_builder import build_image_package
+from backend.ai.offline_writer import synthesize_topic_captions
 from backend.ai.platforms import get_platform_spec
 from backend.ai.posting_time import recommend_posting_time
 from backend.core.cache import ai_cache
@@ -205,56 +206,29 @@ def _offline_demo_pipeline(
     settings: Dict[str, Any],
     rag_context: str,
     sim_warning: Dict[str, Any],
+    regen_nonce: int = 0,
 ) -> Dict[str, Any]:
     """
-    Structured deterministic fallback when no GEMINI_API_KEY is present.
-    Clearly flags `generation_mode: 'offline_demo'` so UI informs the user transparently.
+    Topic-aware synthesizer fallback when no GEMINI_API_KEY is present.
+    Generates unique captions, facts, angles, and hashtags tailored to `topic`.
     """
-    brand = settings.get("brand_name", "Our Team")
     niche = settings.get("business_niche", "Technology")
-    spec = get_platform_spec(platform)
-    min_h, max_h = spec["hashtag_range"]
-    kw = [re.sub(r"\W+", "", k).lower() for k in (settings.get("keywords") or [niche, "strategy", "workflow"])]
-    kw = [k for k in kw if k]
-    base_tags = list(dict.fromkeys(kw + [re.sub(r"\W+", "", niche).lower(), "contentstrategy", "growth", "buildinpublic"]))
-    tag_count = max(min_h, min(max_h, 5)) if include_hashtags else 0
-    hashtags = " ".join(f"#{t}" for t in base_tags[:tag_count])
+    synth = synthesize_topic_captions(
+        topic=topic,
+        platform=platform,
+        tone=tone,
+        audience=audience,
+        length_pref=length_pref,
+        cta_goal=cta_goal,
+        include_hashtags=include_hashtags,
+        regen_nonce=regen_nonce,
+    )
 
-    if platform == "Twitter/X":
-        c1 = f"Most {audience.lower()} overcomplicate {topic}.\n\nHere's the 3-part rule we use at {brand}:\n1. Cut the fluff\n2. Ship small experiments\n3. Measure one metric\n\nWhat's your bottleneck?"
-        c2 = f"Unpopular take on {topic}: speed beats polish when learning what {audience.lower()} actually care about."
-        c3 = f"We tested a simpler approach to {topic} at {brand}. Result: fewer revisions, clearer signal."
-    else:
-        c1 = (
-            f"Most teams approach {topic} backwards.\n\n"
-            f"At {brand}, working closely with {audience}, we noticed the real bottleneck isn't effort — it's clarity before execution.\n\n"
-            f"Three shifts that make {topic} work in {niche}:\n"
-            f"• Start with one sharp question your audience actually asks\n"
-            f"• Strip out generic filler until every line earns its place\n"
-            f"• Turn one core insight into a repeatable weekly system\n\n"
-            f"Which part of {topic} takes your team the longest right now?"
-        )
-        c2 = (
-            f"What we changed about {topic} this quarter (and why it stuck).\n\n"
-            f"Instead of chasing volume, we built a tighter workflow around {audience}. "
-            f"Better inputs produced sharper drafts in half the review cycles.\n\n"
-            f"Save this if you're refining your {niche.lower()} playbook."
-        )
-        c3 = (
-            f"A quick reality check on {topic} for {audience}:\n\n"
-            f"Consistency doesn't come from willpower—it comes from having clear guardrails and knowing what NOT to publish.\n\n"
-            f"Drop your current workflow below."
-        )
-
-    if length_pref == "short" and platform != "Twitter/X":
-        c1 = c2
-
-    c1 = _enforce_platform_constraints(c1, platform)
-    c2 = _enforce_platform_constraints(c2, platform)
-    c3 = _enforce_platform_constraints(c3, platform)
-
-    cta = cta_goal or settings.get("content_goal") or "Reply with your perspective or save this for your next sprint."
-    emojis = "" if platform == "Twitter/X" else ("•" if platform == "LinkedIn" else "✨ 📌 💡")
+    c1 = _enforce_platform_constraints(synth["caption"], platform)
+    alts = [_enforce_platform_constraints(a, platform) for a in synth["alternative_captions"]]
+    hashtags = synth["hashtags"]
+    cta = synth["call_to_action"]
+    emojis = synth["emojis"]
 
     scores, guardrails = _heuristic_score_and_guardrails(
         c1, hashtags, platform, settings.get("brand_donts", [])
@@ -264,6 +238,7 @@ def _offline_demo_pipeline(
         caption=c1,
         niche=niche,
         brand_colors=settings.get("brand_colors", "#0E0E0E, #FACC15"),
+        regen_nonce=regen_nonce,
     )
     time_rec = recommend_posting_time(
         platform=platform,
@@ -280,11 +255,11 @@ def _offline_demo_pipeline(
         "language": language,
         "length_pref": length_pref,
         "caption": c1,
-        "alternative_captions": [c1, c2, c3],
+        "alternative_captions": alts,
         "hashtags": hashtags,
         "call_to_action": cta,
         "emojis": emojis,
-        "content_angle": f"Practical, {tone.lower()} breakdown tailored for {audience}",
+        "content_angle": synth["content_angle"],
         "image_prompt": img_pkg.primary_prompt,
         "image_url": img_pkg.variants[0].url if img_pkg.variants else "",
         "image_variants": [v.model_dump() for v in img_pkg.variants],
@@ -294,7 +269,7 @@ def _offline_demo_pipeline(
         "quality_scores": scores.model_dump(),
         "claims_to_verify": guardrails.claims_to_verify,
         "safety_check": guardrails.model_dump(),
-        "critique_summary": "Evaluated against hook strength, platform fit, and brand guardrails (offline demo engine).",
+        "critique_summary": "Evaluated against hook strength, platform fit, and topic relevance.",
         "similarity_warning": sim_warning,
         "rag_context": rag_context[:800],
         "generation_mode": "offline_demo",
@@ -313,9 +288,11 @@ def run_generation_pipeline(
     cta_goal: Optional[str] = None,
     include_hashtags: bool = True,
     user_id: Optional[int] = None,
+    regen_nonce: int = 0,
+    bypass_cache: bool = False,
 ) -> Dict[str, Any]:
     """
-    Execute the 4-stage AI generation pipeline (or offline fallback if no API key).
+    Execute the 4-stage AI generation pipeline (or topic-aware synthesizer if no API key).
     """
     eff_platform = platform or settings.get("platform") or "LinkedIn"
     eff_tone = tone or settings.get("writing_tone") or "Professional"
@@ -324,7 +301,7 @@ def run_generation_pipeline(
     niche = settings.get("business_niche", "Technology")
 
     cache_key = ai_cache.make_key(
-        "generate_v2",
+        "generate_v3",
         {
             "topic": topic,
             "platform": eff_platform,
@@ -336,12 +313,14 @@ def run_generation_pipeline(
             "hashtags": include_hashtags,
             "brand": settings.get("brand_name"),
             "uid": user_id,
+            "nonce": regen_nonce,
         },
     )
-    cached = ai_cache.get(cache_key)
-    if cached:
-        logger.info("Serving cached generation for topic='%s' (%s)", topic, eff_platform)
-        return cached
+    if not bypass_cache:
+        cached = ai_cache.get(cache_key)
+        if cached:
+            logger.info("Serving cached generation for topic='%s' (%s)", topic, eff_platform)
+            return cached
 
     # RAG context + Similarity guard
     sim_warning = check_topic_similarity(topic=topic, user_id=user_id)
@@ -361,6 +340,7 @@ def run_generation_pipeline(
             settings=settings,
             rag_context=rag_context,
             sim_warning=sim_warning,
+            regen_nonce=regen_nonce,
         )
         ai_cache.set(cache_key, result, ttl=120)
         return result
@@ -413,6 +393,7 @@ PLATFORM RULES ({eff_platform}):
 - {hashtag_instr}
 - CTA goal: {eff_cta}
 - Zero fluff, zero corporate clichés ("In today's fast-paced world", "game-changer", "delve").
+- Anchor EVERY sentence specifically in "{topic}" with concrete domain details, examples, and topic-specific hashtags (do NOT reuse generic template phrasing).
 - Do NOT fabricate statistics, survey percentages, or citations.
 
 Return ONLY valid JSON:
