@@ -1,16 +1,16 @@
 """
-backend/ai/image_builder.py - Dedicated Visual Prompt Builder & Fallback
-=======================================================================
+backend/ai/image_builder.py - Dedicated Visual Prompt Builder & Image Resolver
+=============================================================================
 Builds visual prompts directly from the final revised caption + Brand Voice
-colors, enforces "no text in image", generates 3 distinct visual variants,
-creates WCAG-friendly alt text, and provides a local SVG fallback if
-Pollinations.ai is unreachable or rate-limited.
+colors, enforces "no text in image", resolves 3 distinct real photography
+variants via Openverse (Creative Commons, zero rate-limit banner), creates
+WCAG-friendly alt text, and provides a local editorial SVG fallback offline.
 """
 
 import base64
 import hashlib
-import urllib.parse
-from typing import Any, Dict, List, Optional
+import re
+from typing import Any, Dict, List
 
 import httpx
 
@@ -59,23 +59,63 @@ def _make_svg_fallback(title: str, style: str, brand_colors: str, seed: int) -> 
   <rect x="64" y="64" width="120" height="6" fill="{fg}"/>
   <text x="64" y="102" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="600" letter-spacing="2" fill="{fg}" opacity="0.65">{safe_style.upper()}</text>
   <text x="64" y="380" font-family="Georgia, serif" font-size="30" font-weight="600" fill="{fg}">{safe_title}</text>
-  <text x="64" y="420" font-family="monospace" font-size="13" fill="{fg}" opacity="0.6">Fallback studio preview · Pollinations offline or pending</text>
+  <text x="64" y="420" font-family="monospace" font-size="13" fill="{fg}" opacity="0.6">Editorial fallback preview · ASMCC</text>
 </svg>"""
     encoded = base64.b64encode(svg.encode("utf-8")).decode("ascii")
     return f"data:image/svg+xml;base64,{encoded}"
 
 
-def _probe_pollinations(url: str, timeout: float = 3.5) -> bool:
-    """Lightweight HEAD/GET check to confirm Pollinations URL responds cleanly."""
-    try:
-        with httpx.Client(timeout=timeout, follow_redirects=True) as client:
-            resp = client.head(url)
-            if resp.status_code < 400:
-                return True
-            resp = client.get(url, headers={"Range": "bytes=0-1024"})
-            return resp.status_code < 400
-    except Exception:
-        return False
+def _clean_search_query(topic: str, niche: str) -> str:
+    """Extract concise photographic search keywords from a post topic."""
+    stop = {
+        "how", "why", "what", "when", "the", "a", "an", "and", "or", "for", "of",
+        "in", "on", "to", "with", "about", "is", "are", "your", "our", "their",
+        "this", "that", "from", "by", "into", "ways", "tips", "best", "top",
+    }
+    words = [w for w in re.findall(r"[a-zA-Z0-9]+", topic or "") if w.lower() not in stop]
+    query = " ".join(words[:4]).strip()
+    return query or (niche or "workspace")
+
+
+def _fetch_openverse_photos(query: str, niche: str, page: int = 1, count: int = 3) -> List[Dict[str, str]]:
+    """
+    Query Openverse Creative Commons API for real, non-watermarked photographs.
+    Never hits Pollinations' 45s rate-limit banner.
+    """
+    candidates: List[Dict[str, str]] = []
+    queries_to_try = [query]
+    if niche and niche.lower() not in query.lower():
+        queries_to_try.append(f"{query.split()[0]} {niche}" if query else niche)
+        queries_to_try.append(niche)
+
+    for q in queries_to_try:
+        try:
+            with httpx.Client(timeout=4.5, follow_redirects=True) as client:
+                resp = client.get(
+                    "https://api.openverse.org/v1/images/",
+                    params={
+                        "q": q,
+                        "page": max(1, page),
+                        "page_size": 8,
+                        "mature": "false",
+                    },
+                    headers={"User-Agent": "ASMCC/2.0"},
+                )
+                if resp.status_code != 200:
+                    continue
+                results = resp.json().get("results", [])
+                for item in results:
+                    thumb = item.get("thumbnail") or item.get("url")
+                    if thumb and thumb not in {c["url"] for c in candidates}:
+                        candidates.append({
+                            "url": thumb,
+                            "title": (item.get("title") or q)[:120],
+                        })
+                    if len(candidates) >= count:
+                        return candidates
+        except Exception as exc:
+            logger.warning("Openverse image fetch skipped (%s): %s", q, exc)
+    return candidates
 
 
 def build_image_package(
@@ -88,7 +128,8 @@ def build_image_package(
 ) -> ImagePackage:
     """
     Build 3 visual prompt variants derived from the final caption + brand colors,
-    enforce strict no-text constraints, generate WCAG alt-text, and attach fallback SVGs.
+    enforce strict no-text constraints, resolve real topic photos (with SVG fallback),
+    and generate WCAG alt-text.
     """
     caption_excerpt = " ".join((caption or topic).split())[:160]
     base_seed = int(hashlib.sha256(f"{topic}:{regen_nonce}".encode("utf-8")).hexdigest()[:6], 16) % 10000
@@ -104,30 +145,25 @@ def build_image_package(
         f"and brand palette ({brand_colors})."
     )
 
-    variants: List[ImageVariant] = []
-    pollinations_ok = True
+    search_q = _clean_search_query(topic, niche)
+    photos = _fetch_openverse_photos(search_q, niche, page=(regen_nonce % 4) + 1, count=3)
 
+    variants: List[ImageVariant] = []
     for idx, spec in enumerate(VARIANT_STYLES):
         seed = base_seed + spec["seed_offset"] + regen_nonce * 17
         prompt = (
             f"{topic}, {niche} editorial concept, {caption_excerpt[:90]}. "
             f"{spec['directive']}. Subtle palette accents {brand_colors}."
         )
-        encoded = urllib.parse.quote(prompt)
-        url = f"https://image.pollinations.ai/prompt/{encoded}?width=800&height=520&nologo=true&seed={seed}"
         svg_fallback = _make_svg_fallback(topic, spec["style"], brand_colors, seed)
-
-        if verify_remote and idx == 0:
-            pollinations_ok = _probe_pollinations(url)
-            if not pollinations_ok:
-                logger.warning("Pollinations.ai unreachable; surfacing SVG fallback URI.")
+        resolved_url = photos[idx]["url"] if idx < len(photos) else svg_fallback
 
         variants.append(
             ImageVariant(
                 id=f"{spec['id']}_{seed}",
                 style=spec["style"],
                 prompt=prompt,
-                url=url if pollinations_ok else svg_fallback,
+                url=resolved_url,
                 fallback_svg_data_uri=svg_fallback,
                 seed=seed,
             )

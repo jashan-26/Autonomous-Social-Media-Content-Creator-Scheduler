@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Bookmark,
   Heart,
@@ -32,13 +32,17 @@ export const PlatformPreview: React.FC<PlatformPreviewProps> = ({
   altText,
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [imageUrl]);
   const initials = (brandName || 'CS')
     .split(/\s+/)
     .slice(0, 2)
     .map((s) => s[0]?.toUpperCase() || '')
     .join('');
 
-  const handle = `@${(brandName || 'asmsc').toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+  const handle = `@${(brandName || 'asmcc').toLowerCase().replace(/[^a-z0-9]/g, '')}`;
   const fullBody = [caption, cta].filter(Boolean).join('\n\n');
   const activeSrc = imgFailed && fallbackSvg ? fallbackSvg : imageUrl || fallbackSvg;
 
@@ -56,7 +60,7 @@ export const PlatformPreview: React.FC<PlatformPreviewProps> = ({
           <div className="min-w-0 flex-1">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 truncate">
-                <span className="font-semibold text-sm truncate">{brandName || 'ASMSC'}</span>
+                <span className="font-semibold text-sm truncate">{brandName || 'ASMCC'}</span>
                 <span className="text-xs font-mono-meta truncate" style={{ color: 'var(--text-muted)' }}>
                   {handle} · now
                 </span>
@@ -156,7 +160,7 @@ export const PlatformPreview: React.FC<PlatformPreviewProps> = ({
               {initials}
             </div>
             <div>
-              <div className="text-sm font-semibold">{brandName || 'ASMSC'}</div>
+              <div className="text-sm font-semibold">{brandName || 'ASMCC'}</div>
               <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>Just now · Public</div>
             </div>
           </div>
@@ -196,7 +200,7 @@ export const PlatformPreview: React.FC<PlatformPreviewProps> = ({
             {initials}
           </div>
           <div>
-            <div className="text-sm font-semibold">{brandName || 'ASMSC'}</div>
+            <div className="text-sm font-semibold">{brandName || 'ASMCC'}</div>
             <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>Editorial Voice · 1m</div>
           </div>
         </div>

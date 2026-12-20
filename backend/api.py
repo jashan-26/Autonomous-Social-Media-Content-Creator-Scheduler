@@ -203,7 +203,7 @@ async def auth_signup(req: SignupRequest):
     token = create_access_token({"sub": created["id"], "email": created["email"], "role": created["role"]})
     add_notification(
         created["id"],
-        "Welcome to ASMSC",
+        "Welcome to ASMCC",
         "Complete your Brand Voice Profile in Settings to tailor AI output.",
         kind="info",
     )
@@ -697,7 +697,7 @@ async def api_export_csv(user: Dict[str, Any] = Depends(get_current_user)):
     return Response(
         content=csv_data,
         media_type="text/csv",
-        headers={"Content-Disposition": "attachment; filename=asmsc_content_calendar.csv"},
+        headers={"Content-Disposition": "attachment; filename=asmcc_content_calendar.csv"},
     )
 
 
@@ -710,7 +710,7 @@ async def api_export_pdf(user: Dict[str, Any] = Depends(get_current_user)):
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
-        headers={"Content-Disposition": "attachment; filename=asmsc_content_calendar.pdf"},
+        headers={"Content-Disposition": "attachment; filename=asmcc_content_calendar.pdf"},
     )
 
 

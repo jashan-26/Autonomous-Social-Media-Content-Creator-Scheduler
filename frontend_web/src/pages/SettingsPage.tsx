@@ -203,7 +203,7 @@ export const SettingsPage: React.FC = () => {
         <div className="grid sm:grid-cols-2 gap-4">
           <div>
             <label className="block text-xs font-semibold mb-1">Brand Name *</label>
-            <input className="ed-input" value={brandName} onChange={(e) => setBrandName(e.target.value)} placeholder="ASMSC Brand" required />
+            <input className="ed-input" value={brandName} onChange={(e) => setBrandName(e.target.value)} placeholder="ASMCC Brand" required />
           </div>
           <div>
             <label className="block text-xs font-semibold mb-1">Industry / Niche</label>

@@ -1,8 +1,8 @@
-# ASMSC — Autonomous Social Media Content Creator
+# ASMCC — Autonomous Social Media Content Creator
 
 Free to use. Start creating in seconds.
 
-ASMSC is an editorial-grade social media content creation, RAG memory, and autonomous scheduling platform. Click **Get Started** on the landing page to enter the workspace directly — no sign-up or login required.
+ASMCC is an editorial-grade social media content creation, RAG memory, and autonomous scheduling platform. Click **Get Started** on the landing page to enter the workspace directly — no sign-up or login required.
 
 ---
 

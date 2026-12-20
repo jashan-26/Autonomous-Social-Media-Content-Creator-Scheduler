@@ -211,13 +211,13 @@ export const CalendarPage: React.FC<CalendarPageProps> = ({ onEditPost }) => {
             <Sparkles className="w-3.5 h-3.5" /> 1-Click Content Plan
           </button>
           <button
-            onClick={() => downloadFile('/api/export/csv', 'asmsc_calendar.csv')}
+            onClick={() => downloadFile('/api/export/csv', 'asmcc_calendar.csv')}
             className="btn-ghost px-3 py-1.5 text-xs inline-flex items-center gap-1.5"
           >
             <FileSpreadsheet className="w-3.5 h-3.5" /> CSV
           </button>
           <button
-            onClick={() => downloadFile('/api/export/pdf', 'asmsc_calendar.pdf')}
+            onClick={() => downloadFile('/api/export/pdf', 'asmcc_calendar.pdf')}
             className="btn-ghost px-3 py-1.5 text-xs inline-flex items-center gap-1.5"
           >
             <Download className="w-3.5 h-3.5" /> PDF

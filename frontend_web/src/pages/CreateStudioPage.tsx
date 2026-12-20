@@ -797,7 +797,7 @@ export const CreateStudioPage: React.FC<CreateStudioPageProps> = ({
 
                   <PlatformPreview
                     platform={previewPlatform}
-                    brandName={brandSettings?.brand_name || 'ASMSC'}
+                    brandName={brandSettings?.brand_name || 'ASMCC'}
                     caption={caption || 'Your generated or drafted caption will preview live here across Instagram, LinkedIn, X, and Facebook.'}
                     hashtags={hashtags}
                     cta={cta}

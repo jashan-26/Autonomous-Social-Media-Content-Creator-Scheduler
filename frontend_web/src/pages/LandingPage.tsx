@@ -34,7 +34,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGetStarted }) => {
               A
             </div>
             <div>
-              <span className="font-bold tracking-tight text-base">ASMSC</span>
+              <span className="font-bold tracking-tight text-base">ASMCC</span>
               <span className="hidden sm:inline text-xs ml-2" style={{ color: 'var(--text-muted)' }}>
                 Autonomous Social Media Content Creator
               </span>
@@ -83,7 +83,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGetStarted }) => {
               Write once in your voice. Publish everywhere on time.
             </h1>
             <p className="text-base sm:text-lg leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-              ASMSC (Autonomous Social Media Content Creator) replaces generic AI drafts with a four-stage critique pipeline,
+              ASMCC (Autonomous Social Media Content Creator) replaces generic AI drafts with a four-stage critique pipeline,
               semantic topic deduplication, live network previews, and an automated scheduling queue.
             </p>
             <div className="flex flex-wrap items-center gap-3 pt-2">
@@ -129,7 +129,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGetStarted }) => {
               </div>
               <PlatformPreview
                 platform={previewPlatform}
-                brandName="ASMSC"
+                brandName="ASMCC"
                 caption={
                   previewPlatform === 'Twitter/X'
                     ? 'Most teams don’t have a content volume problem—they have a clarity bottleneck. Write 1 sharp teardown, critique the hook, then ship across 4 feeds.'
@@ -150,7 +150,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGetStarted }) => {
             <div className="text-xs font-mono-meta uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
               Workflow
             </div>
-            <h2 className="font-serif-display text-3xl font-medium mt-1">How ASMSC works</h2>
+            <h2 className="font-serif-display text-3xl font-medium mt-1">How ASMCC works</h2>
           </div>
           <div className="grid md:grid-cols-3 gap-6">
             {[
@@ -225,7 +225,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({ onGetStarted }) => {
       </section>
 
       <footer className="border-t py-6 px-6 text-center text-xs" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}>
-        ASMSC · Autonomous Social Media Content Creator
+        ASMCC · Autonomous Social Media Content Creator
       </footer>
     </div>
   );

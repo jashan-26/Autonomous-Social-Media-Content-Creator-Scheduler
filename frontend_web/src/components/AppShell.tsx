@@ -80,7 +80,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             A
           </div>
           <div>
-            <div className="text-sm font-bold tracking-tight">ASMSC</div>
+            <div className="text-sm font-bold tracking-tight">ASMCC</div>
             <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>Content Creator</div>
           </div>
         </div>
@@ -149,7 +149,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 
         <div className="flex items-center justify-between px-2 pt-1">
           <div className="min-w-0">
-            <div className="text-xs font-semibold truncate">ASMSC Workspace</div>
+            <div className="text-xs font-semibold truncate">ASMCC Workspace</div>
             <div className="text-[11px] font-mono-meta truncate" style={{ color: 'var(--text-muted)' }}>
               Free · Open Access
             </div>

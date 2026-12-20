@@ -458,16 +458,16 @@ def get_or_create_default_user() -> Dict[str, Any]:
     if row:
         return _sanitize_user(row)
     created = create_user(
-        email="workspace@asmsc.local",
+        email="workspace@asmcc.local",
         password=generate_token(24),
-        name="ASMSC Workspace",
+        name="ASMCC Workspace",
         role="admin",
         email_verified=True,
     )
     if created:
         created.pop("verification_token", None)
         return created
-    return {"id": 1, "email": "workspace@asmsc.local", "name": "ASMSC Workspace", "role": "admin", "timezone": "Asia/Kolkata", "theme_mode": "light", "accent_theme": "yellow"}
+    return {"id": 1, "email": "workspace@asmcc.local", "name": "ASMCC Workspace", "role": "admin", "timezone": "Asia/Kolkata", "theme_mode": "light", "accent_theme": "yellow"}
 
 
 def has_users() -> bool:

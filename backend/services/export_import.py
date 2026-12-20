@@ -73,7 +73,7 @@ def parse_posts_csv(csv_text: str) -> List[Dict[str, Any]]:
     return parsed
 
 
-def export_calendar_pdf(posts: List[Dict[str, Any]], brand_name: str = "ASMSC") -> bytes:
+def export_calendar_pdf(posts: List[Dict[str, Any]], brand_name: str = "ASMCC") -> bytes:
     """Build a crisp editorial monochrome PDF content calendar."""
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=letter, leftMargin=36, rightMargin=36, topMargin=36, bottomMargin=36)

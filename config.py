@@ -126,7 +126,7 @@ NICHE_OPTIONS = [
 # ------------------------------------------------------------------
 # App Metadata
 # ------------------------------------------------------------------
-APP_NAME = "ASMSC"
+APP_NAME = "ASMCC"
 APP_VERSION = "2.0.0"
 APP_TAGLINE = "Autonomous Social Media Content Creator"
 
